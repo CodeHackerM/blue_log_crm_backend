@@ -25,6 +25,26 @@ const attendanceSchema = new mongoose.Schema(
 
     checkIn: { type: String, trim: true, default: '' },   // "09:30"
     checkOut: { type: String, trim: true, default: '' },  // "18:30"
+
+    /*
+      Self check-in. The photo is what makes the record evidence rather than a
+      claim, so the exact instant is stored alongside it - `checkIn` above is
+      only the wall-clock string the register displays and can be edited by an
+      admin, while these two are written once by the person themselves.
+
+      markedVia records who put the row there: an admin filling the register
+      afterwards is a different fact from someone standing at the door.
+    */
+    checkInPhoto: { type: String, trim: true, default: '' },
+    checkOutPhoto: { type: String, trim: true, default: '' },
+    checkInAt: { type: Date, default: null },
+    checkOutAt: { type: Date, default: null },
+    markedVia: {
+      type: String,
+      enum: ['self', 'admin'],
+      default: 'admin',
+    },
+
     workedHours: { type: Number, min: 0, default: 0 },
     lateByMinutes: { type: Number, min: 0, default: 0 },
     remarks: { type: String, trim: true, default: '' },
@@ -41,6 +61,11 @@ attendanceSchema.virtual('payableDay').get(function () {
   if (this.attendanceStatus === 'Half Day') return 0.5;
   if (['Week Off', 'Holiday'].includes(this.attendanceStatus)) return 1;
   return 0;
+});
+
+// Both halves captured with a photo - what a complete self-marked day looks like
+attendanceSchema.virtual('selfComplete').get(function () {
+  return Boolean(this.checkInPhoto && this.checkOutPhoto);
 });
 
 attendanceSchema.set('toJSON', { virtuals: true });

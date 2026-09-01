@@ -86,6 +86,13 @@ const PERMISSION_REGISTRY = [
     ],
   },
   {
+    key: 'report-management',
+    label: 'Report Management',
+    submodules: [
+      { key: 'attendance-report', label: 'Attendance Report', actions: ['list', 'export'] },
+    ],
+  },
+  {
     key: 'user-management',
     label: 'User Management',
     submodules: [

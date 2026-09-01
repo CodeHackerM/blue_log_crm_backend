@@ -1,5 +1,6 @@
 const Attendance = require('../models/Attendance.model');
 const Staff = require('../models/Staff.model');
+const { uploadToCloudinary } = require('../utils/cloudinary');
 
 // Normalise any incoming date to local midnight so one day is one row
 const atMidnight = (value) => {
@@ -19,6 +20,188 @@ const computeWorkedHours = (checkIn, checkOut) => {
   const outM = parse(checkOut);
   if (inM === null || outM === null || outM <= inM) return 0;
   return Math.round(((outM - inM) / 60) * 100) / 100;
+};
+
+/* ─────────────────────────────────────────────────────────────
+   SELF SERVICE - a staff member marking their own day with a photo
+   ───────────────────────────────────────────────────────────── */
+
+const hhmm = (d) =>
+  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/*
+  The staff record behind the logged-in user. Logins and staff records are
+  separate collections joined by User.staff, and a login with no staff record
+  (the Super Admin, for one) has no day to mark - saying so plainly beats a
+  cast error further down.
+*/
+const resolveOwnStaff = async (req) => {
+  if (!req.user?.staff) return null;
+  return Staff.findOne({ _id: req.user.staff, status: { $ne: 2 } });
+};
+
+// @desc    Today's own attendance, plus the last fortnight
+// @route   GET /api/attendance/me
+// @access  Private
+const getMyAttendance = async (req, res) => {
+  try {
+    const staff = await resolveOwnStaff(req);
+    if (!staff) {
+      return res.status(200).json({
+        success: true,
+        linked: false,
+        message: 'This login is not linked to a staff record, so there is no attendance to mark.',
+        data: { today: null, recent: [] },
+      });
+    }
+
+    const today = atMidnight();
+    const since = new Date(today);
+    since.setDate(since.getDate() - 14);
+
+    const [todayRow, recent] = await Promise.all([
+      Attendance.findOne({ staff: staff._id, date: today }),
+      Attendance.find({ staff: staff._id, date: { $gte: since } }).sort({ date: -1 }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      linked: true,
+      staff: {
+        _id: staff._id,
+        name: staff.name,
+        department: staff.department,
+        designation: staff.designation,
+        photo: staff.photo || '',
+      },
+      data: { today: todayRow, recent },
+    });
+  } catch (error) {
+    console.error('Error loading own attendance:', error);
+    res.status(500).json({ success: false, message: 'Failed to load your attendance' });
+  }
+};
+
+// @desc    Check in for today with a photo
+// @route   POST /api/attendance/check-in
+// @access  Private
+const checkIn = async (req, res) => {
+  try {
+    const { photo } = req.body;
+    if (!photo || !String(photo).startsWith('data:image/')) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'A photo is required to check in.' });
+    }
+
+    const staff = await resolveOwnStaff(req);
+    if (!staff) {
+      return res.status(400).json({
+        success: false,
+        message: 'This login is not linked to a staff record. Ask an administrator to link it.',
+      });
+    }
+
+    const date = atMidnight();
+    const existing = await Attendance.findOne({ staff: staff._id, date });
+    if (existing?.checkInAt) {
+      return res.status(400).json({
+        success: false,
+        message: `Already checked in today at ${existing.checkIn}.`,
+      });
+    }
+
+    // upload before writing, so a failed upload never leaves a photoless row
+    const upload = await uploadToCloudinary(photo, 'bluelog_crm/attendance');
+
+    const now = new Date();
+    const row =
+      existing ||
+      new Attendance({
+        staff: staff._id,
+        staffName: staff.name,
+        department: staff.department,
+        date,
+      });
+
+    row.staffName = staff.name;
+    row.department = staff.department;
+    row.attendanceStatus = 'Present';
+    row.checkIn = hhmm(now);
+    row.checkInAt = now;
+    row.checkInPhoto = upload.url;
+    row.markedVia = 'self';
+    row.markedBy = req.user?.name || staff.name;
+    await row.save();
+
+    res.status(200).json({
+      success: true,
+      message: `Checked in at ${row.checkIn}`,
+      data: row,
+    });
+  } catch (error) {
+    console.error('Error checking in:', error);
+    res
+      .status(500)
+      .json({ success: false, message: error.message || 'Failed to check in' });
+  }
+};
+
+// @desc    Check out for today with a photo
+// @route   POST /api/attendance/check-out
+// @access  Private
+const checkOut = async (req, res) => {
+  try {
+    const { photo } = req.body;
+    if (!photo || !String(photo).startsWith('data:image/')) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'A photo is required to check out.' });
+    }
+
+    const staff = await resolveOwnStaff(req);
+    if (!staff) {
+      return res.status(400).json({
+        success: false,
+        message: 'This login is not linked to a staff record. Ask an administrator to link it.',
+      });
+    }
+
+    const date = atMidnight();
+    const row = await Attendance.findOne({ staff: staff._id, date });
+
+    if (!row?.checkInAt) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Check in first - there is no open day to close.' });
+    }
+    if (row.checkOutAt) {
+      return res.status(400).json({
+        success: false,
+        message: `Already checked out today at ${row.checkOut}.`,
+      });
+    }
+
+    const upload = await uploadToCloudinary(photo, 'bluelog_crm/attendance');
+
+    const now = new Date();
+    row.checkOut = hhmm(now);
+    row.checkOutAt = now;
+    row.checkOutPhoto = upload.url;
+    row.workedHours = computeWorkedHours(row.checkIn, row.checkOut);
+    await row.save();
+
+    res.status(200).json({
+      success: true,
+      message: `Checked out at ${row.checkOut} - ${row.workedHours} hours`,
+      data: row,
+    });
+  } catch (error) {
+    console.error('Error checking out:', error);
+    res
+      .status(500)
+      .json({ success: false, message: error.message || 'Failed to check out' });
+  }
 };
 
 // @desc    Attendance for one day, with every working staff member included
@@ -212,6 +395,9 @@ const getMonthAttendance = async (req, res) => {
 };
 
 module.exports = {
+  getMyAttendance,
+  checkIn,
+  checkOut,
   getDayAttendance,
   markAttendance,
   getMonthAttendance,

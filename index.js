@@ -106,6 +106,7 @@ app.use('/api/attendance', require('./routes/attendance.routes'));
 app.use('/api/payments', require('./routes/payment.routes'));
 app.use('/api/harvestings', require('./routes/harvesting.routes'));
 // Public - customers sign their agreement here without a CRM login
+app.use('/api/reports', require('./routes/report.routes'));
 app.use('/api/agreements', require('./routes/agreement.routes'));
 app.use('/api/proposals', require('./routes/proposal.routes'));
 // Public - clients read their proposal here without a CRM login
