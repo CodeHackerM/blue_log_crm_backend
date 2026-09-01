@@ -1,27 +1,91 @@
 const Service = require('../models/Service.model');
+const Package = require('../models/Package.model');
+const AddOn = require('../models/AddOn.model');
+const { sanitisePackage } = require('./package.controller');
 
-// Normalise a package payload coming from the client
-const sanitisePackage = (pkg = {}) => ({
-  name: (pkg.name || '').trim(),
-  price: pkg.price !== undefined && pkg.price !== '' ? Number(pkg.price) : 0,
-  billingCycle: pkg.billingCycle || 'One Time',
-  recurringPrice:
-    pkg.recurringPrice !== undefined && pkg.recurringPrice !== '' ? Number(pkg.recurringPrice) : 0,
-  recurringCycle: pkg.recurringCycle || '',
-  deliveryDays:
-    pkg.deliveryDays !== undefined && pkg.deliveryDays !== '' ? Number(pkg.deliveryDays) : 0,
-  features: Array.isArray(pkg.features)
-    ? pkg.features.map((f) => String(f).trim()).filter(Boolean)
-    : [],
-  description: (pkg.description || '').trim(),
-  isPopular: Boolean(pkg.isPopular),
-  status: pkg.status !== undefined ? Number(pkg.status) : 0,
-});
+/*
+  Packages live in their own collection. Services are still the parent, so
+  every read here attaches the service's packages onto the response under the
+  same `packages` key the UI and the proposal builder already expect.
+*/
+const attachPackages = async (services) => {
+  const list = Array.isArray(services) ? services : [services];
+  const ids = list.map((s) => s._id);
+  const packages = await Package.find({ service: { $in: ids } }).sort({
+    displayOrder: 1,
+    price: 1,
+    createdAt: 1,
+  });
 
-const sanitisePackages = (packages) =>
-  Array.isArray(packages)
-    ? packages.filter((p) => p && (p.name || '').trim()).map(sanitisePackage)
-    : [];
+  const byService = new Map();
+  packages.forEach((pkg) => {
+    const key = String(pkg.service);
+    if (!byService.has(key)) byService.set(key, []);
+    byService.get(key).push(pkg.toJSON());
+  });
+
+  const decorated = list.map((s) => {
+    const own = byService.get(String(s._id)) || [];
+    const active = own.filter((p) => p.isActive);
+
+    /*
+      packageCount / startingPrice / proposalReady are virtuals on Service that
+      used to read the embedded array. With packages in their own collection
+      only this join can answer them, so they are recomputed here.
+    */
+    return {
+      ...s.toJSON(),
+      packages: own,
+      packageCount: active.length,
+      startingPrice: active.length > 0 ? Math.min(...active.map((p) => p.price || 0)) : null,
+      proposalReady: Boolean(
+        (s.proposal?.executiveSummary || []).length > 0 && active.length > 0
+      ),
+    };
+  });
+
+  return Array.isArray(services) ? decorated : decorated[0];
+};
+
+/*
+  Creating or editing a service can still carry its packages inline - that is
+  how the Manage Service form has always posted. Each row is written through
+  to the Package collection: matched by name so an edit updates rather than
+  duplicates, and anything dropped from the form is removed.
+*/
+const syncPackages = async (serviceId, packages) => {
+  if (!Array.isArray(packages)) return;
+
+  const rows = packages.filter((p) => p && (p.name || '').trim());
+  const existing = await Package.find({ service: serviceId });
+  const byName = new Map(existing.map((p) => [p.name.toLowerCase(), p]));
+  const kept = [];
+
+  for (const row of rows) {
+    const payload = sanitisePackage(row);
+    const match = row._id
+      ? existing.find((p) => String(p._id) === String(row._id))
+      : byName.get(payload.name.toLowerCase());
+
+    if (match) {
+      Object.assign(match, payload);
+      await match.save();
+      kept.push(String(match._id));
+    } else {
+      const created = await Package.create({ ...payload, service: serviceId });
+      kept.push(String(created._id));
+    }
+  }
+
+  const removed = existing.filter((p) => !kept.includes(String(p._id)));
+  for (const pkg of removed) {
+    await AddOn.updateMany(
+      { applicablePackages: pkg._id },
+      { $pull: { applicablePackages: pkg._id } }
+    );
+    await pkg.deleteOne();
+  }
+};
 
 // @desc    List services (excluding soft-deleted)
 // @route   GET /api/services
@@ -49,23 +113,24 @@ const getServices = async (req, res) => {
     }
 
     const services = await Service.find(query).sort({ displayOrder: 1, createdAt: -1 });
+    const decorated = await attachPackages(services);
 
     // Totals for the summary ribbon
-    const activePackages = services.reduce(
-      (sum, s) => sum + (s.packages || []).filter((p) => p.status === 0).length,
+    const activePackages = decorated.reduce(
+      (sum, s) => sum + (s.packages || []).filter((p) => p.isActive).length,
       0
     );
 
     res.status(200).json({
       success: true,
-      count: services.length,
+      count: decorated.length,
       totals: {
-        totalServices: services.length,
-        activeServices: services.filter((s) => s.status === 0).length,
+        totalServices: decorated.length,
+        activeServices: decorated.filter((s) => s.status === 0).length,
         totalPackages: activePackages,
-        categories: [...new Set(services.map((s) => s.category).filter(Boolean))].length,
+        categories: [...new Set(decorated.map((s) => s.category).filter(Boolean))].length,
       },
-      data: services,
+      data: decorated,
     });
   } catch (error) {
     console.error('Error getting services:', error);
@@ -82,7 +147,7 @@ const getService = async (req, res) => {
     if (!service) {
       return res.status(404).json({ success: false, message: 'Service not found' });
     }
-    res.status(200).json({ success: true, data: service });
+    res.status(200).json({ success: true, data: await attachPackages(service) });
   } catch (error) {
     console.error('Error getting service:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch service' });
@@ -94,7 +159,7 @@ const getService = async (req, res) => {
 // @access  Private
 const createService = async (req, res) => {
   try {
-    const { name, code, category, description, highlights, packages, displayOrder, status } =
+    const { name, code, category, description, highlights, packages, proposal, displayOrder, status } =
       req.body;
 
     if (!name || !name.trim()) {
@@ -120,10 +185,12 @@ const createService = async (req, res) => {
       highlights: Array.isArray(highlights)
         ? highlights.map((h) => String(h).trim()).filter(Boolean)
         : [],
-      packages: sanitisePackages(packages),
       displayOrder: displayOrder !== undefined ? Number(displayOrder) : 0,
       status: status !== undefined ? Number(status) : 0,
+      ...(proposal && typeof proposal === 'object' ? { proposal } : {}),
     });
+
+    await syncPackages(service._id, packages);
 
     res
       .status(201)
@@ -141,7 +208,7 @@ const createService = async (req, res) => {
 // @access  Private
 const updateService = async (req, res) => {
   try {
-    const { name, code, category, description, highlights, packages, displayOrder, status } =
+    const { name, code, category, description, highlights, packages, proposal, displayOrder, status } =
       req.body;
 
     const service = await Service.findOne({ _id: req.params.id, status: { $ne: 2 } });
@@ -171,13 +238,32 @@ const updateService = async (req, res) => {
         ? highlights.map((h) => String(h).trim()).filter(Boolean)
         : [];
     }
-    if (packages !== undefined) service.packages = sanitisePackages(packages);
     if (displayOrder !== undefined) service.displayOrder = Number(displayOrder);
     if (status !== undefined) service.status = Number(status);
 
-    await service.save();
+    /*
+      The proposal block is MERGED, not replaced: it is edited a tab at a time,
+      and a save that carried only the sections on screen would otherwise wipe
+      every section that was not.
+    */
+    if (proposal && typeof proposal === 'object') {
+      const current = service.proposal
+        ? typeof service.proposal.toObject === 'function'
+          ? service.proposal.toObject()
+          : service.proposal
+        : {};
+      service.proposal = { ...current, ...proposal };
+      service.markModified('proposal');
+    }
 
-    res.status(200).json({ success: true, message: 'Service updated successfully', data: service });
+    await service.save();
+    if (packages !== undefined) await syncPackages(service._id, packages);
+
+    res.status(200).json({
+      success: true,
+      message: 'Service updated successfully',
+      data: await attachPackages(service),
+    });
   } catch (error) {
     console.error('Error updating service:', error);
     res
@@ -232,6 +318,12 @@ const toggleServiceStatus = async (req, res) => {
   }
 };
 
+/*
+  The nested /services/:id/packages routes predate the Package collection.
+  They are kept so existing callers do not break, and simply write through to
+  it - /api/packages is the fuller interface.
+*/
+
 // @desc    Add a single package to a service
 // @route   POST /api/services/:id/packages
 // @access  Private
@@ -246,10 +338,13 @@ const addPackage = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Package name is required' });
     }
 
-    service.packages.push(sanitisePackage(req.body));
-    await service.save();
+    await Package.create({ ...sanitisePackage(req.body), service: service._id });
 
-    res.status(201).json({ success: true, message: 'Package added successfully', data: service });
+    res.status(201).json({
+      success: true,
+      message: 'Package added successfully',
+      data: await attachPackages(service),
+    });
   } catch (error) {
     console.error('Error adding package:', error);
     res.status(500).json({ success: false, message: 'Failed to add package' });
@@ -266,15 +361,22 @@ const deletePackage = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Service not found' });
     }
 
-    const pkg = service.packages.id(req.params.packageId);
+    const pkg = await Package.findOne({ _id: req.params.packageId, service: service._id });
     if (!pkg) {
       return res.status(404).json({ success: false, message: 'Package not found' });
     }
 
-    pkg.deleteOne();
-    await service.save();
+    await AddOn.updateMany(
+      { applicablePackages: pkg._id },
+      { $pull: { applicablePackages: pkg._id } }
+    );
+    await pkg.deleteOne();
 
-    res.status(200).json({ success: true, message: 'Package removed successfully', data: service });
+    res.status(200).json({
+      success: true,
+      message: 'Package removed successfully',
+      data: await attachPackages(service),
+    });
   } catch (error) {
     console.error('Error deleting package:', error);
     res.status(500).json({ success: false, message: 'Failed to remove package' });

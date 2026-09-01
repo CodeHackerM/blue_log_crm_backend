@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { nextSequentialId } = require('../utils/sequentialId');
 
 /*
   A Project is the work owed to a Customer after conversion. It carries the
@@ -113,10 +114,7 @@ projectSchema.set('toObject', { virtuals: true });
 
 projectSchema.pre('save', async function () {
   if (!this.projectId) {
-    const yearSuffix = String(new Date().getFullYear()).slice(-2);
-    const pattern = new RegExp(`^PRJ-\\d{5}/${yearSuffix}$`);
-    const count = await mongoose.model('Project').countDocuments({ projectId: { $regex: pattern } });
-    this.projectId = `PRJ-${String(count + 1).padStart(5, '0')}/${yearSuffix}`;
+    this.projectId = await nextSequentialId('Project', 'projectId', 'PRJ');
   }
 });
 

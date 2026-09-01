@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { nextSequentialId } = require('../utils/sequentialId');
 
 const leadSchema = new mongoose.Schema(
   {
@@ -16,6 +17,13 @@ const leadSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Phone number is required'],
       trim: true,
+    },
+    // Often the same digits as leadPhone, but not always - kept separate so a
+    // lead reachable only on WhatsApp is not lost behind the calling number
+    leadWhatsapp: {
+      type: String,
+      trim: true,
+      default: '',
     },
     leadEmail: {
       type: String,
@@ -36,10 +44,24 @@ const leadSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    // Legacy single-service field, kept so existing leads keep their value
     productType: {
       type: String,
       trim: true,
-      default: 'Website - 1',
+      default: '',
+    },
+
+    // Services the lead is interested in - drives proposal generation
+    services: {
+      type: [String],
+      default: [],
+    },
+    // What the lead actually asked for, in their own words. Distinct from
+    // `comments`, which is the sales team's own running notes.
+    requirement: {
+      type: String,
+      trim: true,
+      default: '',
     },
     potentialType: {
       type: String,
@@ -125,20 +147,10 @@ const leadSchema = new mongoose.Schema(
   }
 );
 
-// Auto-generate customLeadId (LED-00001/26) before saving if not present
+// Auto-generate customLeadId (LED-01000/26) before saving if not present
 leadSchema.pre('save', async function () {
   if (!this.customLeadId) {
-    const currentYear = new Date().getFullYear();
-    const yearSuffix = String(currentYear).slice(-2); // e.g. '26'
-    
-    // Find highest existing customLeadId for the current year
-    const regexPattern = new RegExp(`^LED-\\d{5}/${yearSuffix}$`);
-    const countCurrentYear = await mongoose.model('Lead').countDocuments({
-      customLeadId: { $regex: regexPattern }
-    });
-
-    const nextSeq = countCurrentYear + 1;
-    this.customLeadId = `LED-${String(nextSeq).padStart(5, '0')}/${yearSuffix}`;
+    this.customLeadId = await nextSequentialId('Lead', 'customLeadId', 'LED');
   }
 });
 

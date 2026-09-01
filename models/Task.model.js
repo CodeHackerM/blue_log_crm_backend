@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { nextSequentialId } = require('../utils/sequentialId');
 
 /*
   A Task is a unit of work under a Project, assigned to a staff member.
@@ -89,10 +90,7 @@ taskSchema.set('toObject', { virtuals: true });
 
 taskSchema.pre('save', async function () {
   if (!this.taskId) {
-    const yearSuffix = String(new Date().getFullYear()).slice(-2);
-    const pattern = new RegExp(`^TSK-\\d{5}/${yearSuffix}$`);
-    const count = await mongoose.model('Task').countDocuments({ taskId: { $regex: pattern } });
-    this.taskId = `TSK-${String(count + 1).padStart(5, '0')}/${yearSuffix}`;
+    this.taskId = await nextSequentialId('Task', 'taskId', 'TSK');
   }
 });
 

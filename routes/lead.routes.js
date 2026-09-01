@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   getLeads,
+  getLead,
   createLead,
   createSpamLead,
   updateLead,
@@ -18,6 +19,7 @@ router.route('/')
 router.post('/spam', createSpamLead);
 
 router.route('/:id')
+  .get(getLead)
   .put(updateLead)
   .delete(deleteLead);
 

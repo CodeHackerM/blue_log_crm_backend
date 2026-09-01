@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { nextPairedId } = require('../utils/sequentialId');
 const crypto = require('crypto');
 
 /*
@@ -47,7 +48,38 @@ const customerSchema = new mongoose.Schema(
     packageName: { type: String, trim: true, default: '' },
     scopeSummary: { type: String, trim: true, default: '' },
 
+    /*
+      The priced breakdown behind totalAmount, frozen at conversion. Without
+      this the agreement can only state a lump sum, and a customer who bought
+      three add-ons has no way to see what each of them cost.
+    */
+    packagePrice: { type: Number, min: 0, default: 0 },
+    lineItems: {
+      type: [
+        {
+          name: { type: String, trim: true, default: '' },
+          unitPrice: { type: Number, min: 0, default: 0 },
+          unitLabel: { type: String, trim: true, default: '' },
+          quantity: { type: Number, min: 0, default: 1 },
+          lineTotal: { type: Number, min: 0, default: 0 },
+          _id: false,
+        },
+      ],
+      default: [],
+    },
+
     // ── Money ──
+    /*
+      grossAmount is what was quoted, totalAmount is what is actually owed
+      after any coupon. With no coupon the two are equal, which is what every
+      customer created before coupons existed looks like.
+    */
+    grossAmount: { type: Number, min: 0, default: 0 },
+    coupon: {
+      couponId: { type: mongoose.Schema.Types.ObjectId, ref: 'Coupon', default: null },
+      code: { type: String, trim: true, uppercase: true, default: '' },
+      discountAmount: { type: Number, min: 0, default: 0 },
+    },
     totalAmount: { type: Number, min: 0, default: 0 },
     advancePercent: { type: Number, min: 0, max: 100, default: 50 },
     advanceAmount: { type: Number, min: 0, default: 0 },
@@ -115,18 +147,13 @@ customerSchema.virtual('isAgreementLinkLive').get(function () {
 customerSchema.set('toJSON', { virtuals: true });
 customerSchema.set('toObject', { virtuals: true });
 
-// Auto-generate customerId (CUS-00001/26) and agreement number
+// Auto-generate customerId (CUS-01000/26) and its matching agreement number
 customerSchema.pre('save', async function () {
   if (!this.customerId) {
-    const yearSuffix = String(new Date().getFullYear()).slice(-2);
-    const pattern = new RegExp(`^CUS-\\d{5}/${yearSuffix}$`);
-    const count = await mongoose.model('Customer').countDocuments({
-      customerId: { $regex: pattern },
-    });
-    const seq = String(count + 1).padStart(5, '0');
-    this.customerId = `CUS-${seq}/${yearSuffix}`;
+    const { id, sibling } = await nextPairedId('Customer', 'customerId', 'CUS', 'AGR');
+    this.customerId = id;
     if (!this.agreementNumber) {
-      this.agreementNumber = `AGR-${seq}/${yearSuffix}`;
+      this.agreementNumber = sibling;
     }
   }
 });

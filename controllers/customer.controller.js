@@ -2,6 +2,7 @@ const Customer = require('../models/Customer.model');
 const Lead = require('../models/Lead.model');
 const Settings = require('../models/Settings.model');
 const Project = require('../models/Project.model');
+const Coupon = require('../models/Coupon.model');
 
 const DEFAULT_LINK_VALID_DAYS = 30;
 
@@ -84,9 +85,12 @@ const convertLead = async (req, res) => {
       serviceName,
       packageName,
       scopeSummary,
+      packagePrice,
+      lineItems,
       totalAmount,
       advancePercent,
       advanceAmount,
+      couponCode,
       linkValidDays,
       notes,
     } = req.body;
@@ -111,6 +115,30 @@ const convertLead = async (req, res) => {
         .json({ success: false, message: 'Total agreement amount must be greater than zero' });
     }
 
+    /*
+      The coupon is re-checked and re-priced here rather than trusting the
+      discount the browser worked out: the amount owed on an agreement cannot
+      be set by whatever the client posts.
+    */
+    let coupon = null;
+    let discount = 0;
+
+    if (couponCode && couponCode.trim()) {
+      coupon = await Coupon.findOne({ code: couponCode.trim().toUpperCase() });
+      if (!coupon) {
+        return res.status(400).json({ success: false, message: 'No coupon with that code' });
+      }
+      if (!coupon.isRedeemable) {
+        return res.status(400).json({
+          success: false,
+          message: `This coupon is ${coupon.state.toLowerCase()}`,
+        });
+      }
+      discount = coupon.discountFor(total).discountAmount;
+    }
+
+    const payable = Math.max(total - discount, 0);
+
     const percent =
       advancePercent !== undefined && advancePercent !== '' ? Number(advancePercent) : 50;
     if (percent < 0 || percent > 100) {
@@ -123,13 +151,16 @@ const convertLead = async (req, res) => {
     const advance =
       advanceAmount !== undefined && advanceAmount !== ''
         ? Number(advanceAmount)
-        : Math.round((total * percent) / 100);
+        : Math.round((payable * percent) / 100);
 
-    if (advance > total) {
+    if (advance > payable) {
       return res
         .status(400)
-        .json({ success: false, message: 'Advance cannot be more than the total amount' });
+        .json({ success: false, message: 'Amount cannot be more than the payable total' });
     }
+
+    // keep the stored percentage honest against whatever amount was entered
+    const resolvedPercent = payable > 0 ? Math.round((advance / payable) * 100) : percent;
 
     const customer = new Customer({
       lead: lead._id,
@@ -143,8 +174,24 @@ const convertLead = async (req, res) => {
       serviceName: (serviceName || lead.productType || '').trim(),
       packageName: (packageName || '').trim(),
       scopeSummary: (scopeSummary || '').trim(),
-      totalAmount: total,
-      advancePercent: percent,
+      packagePrice: packagePrice !== undefined && packagePrice !== '' ? Number(packagePrice) : 0,
+      lineItems: Array.isArray(lineItems)
+        ? lineItems
+            .filter((l) => l && (l.name || '').trim())
+            .map((l) => ({
+              name: String(l.name).trim(),
+              unitPrice: Number(l.unitPrice) || 0,
+              unitLabel: (l.unitLabel || l.unit || '').toString().trim(),
+              quantity: Number(l.quantity) || 1,
+              lineTotal: Number(l.lineTotal) || 0,
+            }))
+        : [],
+      grossAmount: total,
+      coupon: coupon
+        ? { couponId: coupon._id, code: coupon.code, discountAmount: discount }
+        : { couponId: null, code: '', discountAmount: 0 },
+      totalAmount: payable,
+      advancePercent: resolvedPercent,
       advanceAmount: advance,
       convertedBy: req.user?.name || '',
       notes: (notes || '').trim(),
@@ -159,6 +206,25 @@ const convertLead = async (req, res) => {
     customer.issueAgreementLink(validDays);
 
     await customer.save();
+
+    /*
+      Record the redemption only once the customer exists, so a failed
+      conversion never burns a use off the coupon.
+    */
+    if (coupon) {
+      coupon.usages.push({
+        orderAmount: total,
+        discountAmount: discount,
+        finalAmount: payable,
+        appliedToType: 'Customer',
+        appliedToId: customer._id,
+        appliedToLabel: `${customer.customerId} · ${customer.customerName}`,
+        usedByName: req.user?.name || '',
+        usedOn: new Date(),
+      });
+      coupon.usedCount = coupon.usages.length;
+      await coupon.save();
+    }
 
     // Mark the originating lead as converted (status 6 = Customer)
     lead.status = 6;
@@ -282,6 +348,18 @@ const buildPublicAgreement = (customer, company) => ({
   serviceName: customer.serviceName,
   packageName: customer.packageName,
   scopeSummary: customer.scopeSummary,
+  packagePrice: customer.packagePrice || 0,
+  lineItems: (customer.lineItems || []).map((l) => ({
+    name: l.name,
+    unitPrice: l.unitPrice,
+    unitLabel: l.unitLabel,
+    quantity: l.quantity,
+    lineTotal: l.lineTotal,
+  })),
+  // gross and discount only appear on the agreement when a coupon was used
+  grossAmount: customer.grossAmount || customer.totalAmount,
+  couponCode: customer.coupon?.code || '',
+  discountAmount: customer.coupon?.discountAmount || 0,
   totalAmount: customer.totalAmount,
   advancePercent: customer.advancePercent,
   advanceAmount: customer.advanceAmount,

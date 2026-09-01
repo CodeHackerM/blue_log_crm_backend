@@ -1,4 +1,5 @@
 const Lead = require('../models/Lead.model');
+const Customer = require('../models/Customer.model');
 
 /*
   STATUS CODES:
@@ -277,11 +278,14 @@ const createLead = async (req, res) => {
     const {
       leadName,
       leadPhone,
+      leadWhatsapp,
       leadEmail,
       gender,
       dob,
       address,
       productType,
+      services,
+      requirement,
       potentialType,
       leadType,
       leadSource,
@@ -326,11 +330,14 @@ const createLead = async (req, res) => {
     const newLead = await Lead.create({
       leadName: leadName.trim(),
       leadPhone: leadPhone.trim(),
+      leadWhatsapp: leadWhatsapp ? leadWhatsapp.trim() : '',
       leadEmail: leadEmail ? leadEmail.trim() : '',
       gender: gender || '',
       dob: dob ? new Date(dob) : null,
       address: address ? address.trim() : '',
-      productType: productType || 'Website - 1',
+      productType: productType || '',
+      services: Array.isArray(services) ? services.filter(Boolean) : [],
+      requirement: requirement ? requirement.trim() : '',
       potentialType: potentialType || 'Medium Potential',
       leadType: leadType ? leadType.trim() : '',
       leadSource: leadSource || 'Web Enquiry',
@@ -430,6 +437,29 @@ const createSpamLead = async (req, res) => {
   }
 };
 
+// @desc    Get a single lead
+// @route   GET /api/leads/:id
+// @access  Private
+const getLead = async (req, res) => {
+  try {
+    const lead = await Lead.findOne({ _id: req.params.id, isSoftDeleted: false });
+    if (!lead) {
+      return res.status(404).json({
+        success: false,
+        message: 'Lead not found',
+      });
+    }
+
+    res.status(200).json({ success: true, data: lead });
+  } catch (error) {
+    console.error('Error getting lead:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch lead',
+    });
+  }
+};
+
 // @desc    Update lead
 // @route   PUT /api/leads/:id
 // @access  Private
@@ -441,6 +471,29 @@ const updateLead = async (req, res) => {
         success: false,
         message: 'Lead not found',
       });
+    }
+
+    /*
+      A converted lead is done moving. There is a signed-or-pending agreement
+      and a delivery project hanging off it, so letting someone flip it back to
+      Dead or Hot would leave the customer record describing a lead that is no
+      longer one. Other edits - a corrected phone number, say - still go through.
+    */
+    if (req.body?.status !== undefined && Number(req.body.status) !== lead.status) {
+      // look the customer up either way, so the refusal can name it
+      const customer = await Customer.findOne({
+        lead: lead._id,
+        status: { $ne: 2 },
+      }).select('customerId');
+
+      if (customer || lead.status === 6) {
+        return res.status(400).json({
+          success: false,
+          message: `${lead.leadName} has already been converted to a customer${
+            customer ? ` (${customer.customerId})` : ''
+          }. Its lead status can no longer be changed.`,
+        });
+      }
     }
 
     Object.assign(lead, req.body);
@@ -492,6 +545,7 @@ const deleteLead = async (req, res) => {
 
 module.exports = {
   getLeads,
+  getLead,
   createLead,
   createSpamLead,
   updateLead,

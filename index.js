@@ -17,9 +17,49 @@ const app = express();
 // Security middleware
 app.use(helmet());
 
-// CORS
+/*
+  CORS.
+
+  A single origin does not survive a real deployment: Vercel serves the
+  production domain plus a fresh hostname for every preview build, and a
+  mismatch here fails as an opaque browser error rather than an API error, so
+  it is worth being explicit.
+
+    CLIENT_URL   one origin, or several separated by commas
+                 e.g. https://bluelogcrm.vercel.app,https://crm.bluelogtechnologies.com
+
+  Preview deployments on *.vercel.app are allowed as well, and localhost stays
+  allowed unless NODE_ENV is production.
+*/
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:3000')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const isAllowedOrigin = (origin) => {
+  // no Origin header: curl, health checks, server-to-server
+  if (!origin) return true;
+
+  const clean = origin.replace(/\/$/, '');
+  if (allowedOrigins.includes(clean)) return true;
+
+  // Vercel preview builds get a new hostname every deploy
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(clean)) return true;
+
+  if (process.env.NODE_ENV !== 'production' && /^http:\/\/localhost:\d+$/.test(clean)) {
+    return true;
+  }
+
+  return false;
+};
+
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:3000',
+  origin: (origin, callback) => {
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    // named in the log so a blocked deploy is one grep away
+    console.warn(`CORS: blocked origin ${origin}`);
+    return callback(new Error(`Origin ${origin} is not allowed by CORS`));
+  },
   credentials: true,
 }));
 
@@ -45,9 +85,12 @@ app.use('/api/settings/spam-reasons', require('./routes/spamReason.routes'));
 app.use('/api/settings/product-types', require('./routes/productType.routes'));
 app.use('/api/leads', require('./routes/lead.routes'));
 app.use('/api/followups', require('./routes/followup.routes'));
+app.use('/api/coupons', require('./routes/coupon.routes'));
 app.use('/api/products', require('./routes/product.routes'));
 app.use('/api/services', require('./routes/service.routes'));
 app.use('/api/add-ons', require('./routes/addOn.routes'));
+app.use('/api/packages', require('./routes/package.routes'));
+app.use('/api/quotes', require('./routes/quote.routes'));
 app.use('/api/settings/departments', require('./routes/department.routes'));
 app.use('/api/settings/designations', require('./routes/designation.routes'));
 app.use('/api/settings/employment-types', require('./routes/employmentType.routes'));
@@ -60,8 +103,13 @@ app.use('/api/customers', require('./routes/customer.routes'));
 app.use('/api/projects', require('./routes/project.routes'));
 app.use('/api/tasks', require('./routes/task.routes'));
 app.use('/api/attendance', require('./routes/attendance.routes'));
+app.use('/api/payments', require('./routes/payment.routes'));
+app.use('/api/harvestings', require('./routes/harvesting.routes'));
 // Public - customers sign their agreement here without a CRM login
 app.use('/api/agreements', require('./routes/agreement.routes'));
+app.use('/api/proposals', require('./routes/proposal.routes'));
+// Public - clients read their proposal here without a CRM login
+app.use('/api/public-proposals', require('./routes/publicProposal.routes'));
 // app.use('/api/contacts', require('./routes/contact.routes'));
 // app.use('/api/deals', require('./routes/deal.routes'));
 // app.use('/api/tasks', require('./routes/task.routes'));

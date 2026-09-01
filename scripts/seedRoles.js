@@ -32,12 +32,27 @@ const seedRoles = async () => {
     console.log('✅ MongoDB Connected\n');
 
     let added = 0;
+    let refreshed = 0;
     for (const row of ROLES) {
       const existing = await Role.findOne({
         name: { $regex: `^${row.name}$`, $options: 'i' },
         status: { $ne: 2 },
       });
-      if (existing) continue;
+
+      if (existing) {
+        /*
+          Super Admin means "everything", so when a new module is added to the
+          registry it has to land here too - otherwise the permission matrix
+          shows the new module unticked for the one role that owns all of them.
+          Every other role keeps whatever was mapped by hand.
+        */
+        if (row.isSystem && existing.permissions.length !== allPermissions().length) {
+          existing.permissions = allPermissions();
+          await existing.save();
+          refreshed += 1;
+        }
+        continue;
+      }
 
       await Role.create({
         ...row,
@@ -48,7 +63,10 @@ const seedRoles = async () => {
       added += 1;
     }
 
-    console.log(`🔐 Roles: ${added} added, ${ROLES.length - added} already present`);
+    console.log(
+      `🔐 Roles: ${added} added, ${ROLES.length - added} already present` +
+        (refreshed ? `, ${refreshed} refreshed with new registry permissions` : '')
+    );
     console.log('\n🎉 Roles seeded.');
     console.log('⚠️  Only Super Admin has permissions. Map the rest in');
     console.log('    User Management -> Roles & Permissions.');

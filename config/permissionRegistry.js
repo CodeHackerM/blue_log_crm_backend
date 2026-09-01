@@ -23,6 +23,11 @@ const PERMISSION_REGISTRY = [
         actions: ['list', 'add', 'edit', 'delete', 'convert', 'export'],
       },
       { key: 'manage-followup', label: 'Manage Followup', actions: ['list', 'add', 'edit', 'delete'] },
+      {
+        key: 'manage-coupon',
+        label: 'Manage Coupon',
+        actions: ['list', 'add', 'delete', 'toggle-status'],
+      },
     ],
   },
   {
@@ -41,6 +46,22 @@ const PERMISSION_REGISTRY = [
         key: 'manage-customers',
         label: 'Manage Customers',
         actions: ['list', 'view', 'reissue-link', 'record-payment'],
+      },
+    ],
+  },
+  {
+    key: 'payment-management',
+    label: 'Payment Management',
+    submodules: [
+      {
+        key: 'manage-payment',
+        label: 'Manage Payment',
+        actions: ['list', 'add', 'edit', 'delete', 'invoice'],
+      },
+      {
+        key: 'manage-harvesting',
+        label: 'Manage Harvesting',
+        actions: ['list', 'add', 'edit', 'delete', 'generate'],
       },
     ],
   },
@@ -95,9 +116,12 @@ const ACTION_LABELS = {
   export: 'Export',
   'reissue-link': 'Re-issue Link',
   'record-payment': 'Record Payment',
+  invoice: 'Download Invoice',
+  generate: 'Generate Schedule',
   'change-stage': 'Change Stage',
   deliver: 'Deliver',
   'change-status': 'Change Status',
+  'toggle-status': 'Activate / Deactivate',
   exit: 'Exit',
   renew: 'Renew',
   'reset-password': 'Reset Password',

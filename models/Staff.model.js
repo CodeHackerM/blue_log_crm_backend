@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { nextSequentialId } = require('../utils/sequentialId');
 
 /* Previous employment - repeatable on the staff form */
 const experienceSchema = new mongoose.Schema(
@@ -177,15 +178,10 @@ staffSchema.virtual('tenureYears').get(function () {
 staffSchema.set('toJSON', { virtuals: true });
 staffSchema.set('toObject', { virtuals: true });
 
-// Auto-generate staffId (STF-00001/26) on first save
+// Auto-generate staffId (STF-01000/26) on first save
 staffSchema.pre('save', async function () {
   if (!this.staffId) {
-    const yearSuffix = String(new Date().getFullYear()).slice(-2);
-    const regexPattern = new RegExp(`^STF-\\d{5}/${yearSuffix}$`);
-    const countCurrentYear = await mongoose.model('Staff').countDocuments({
-      staffId: { $regex: regexPattern },
-    });
-    this.staffId = `STF-${String(countCurrentYear + 1).padStart(5, '0')}/${yearSuffix}`;
+    this.staffId = await nextSequentialId('Staff', 'staffId', 'STF');
   }
 });
 
