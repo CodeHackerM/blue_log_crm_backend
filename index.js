@@ -114,6 +114,22 @@ app.use('/api/public-proposals', require('./routes/publicProposal.routes'));
 // app.use('/api/deals', require('./routes/deal.routes'));
 // app.use('/api/tasks', require('./routes/task.routes'));
 
+/*
+  Root route. Nothing is served here - every route lives under /api - but the
+  base URL is the first thing anyone opens after a deploy, and a bare "Route
+  not found" reads as a broken service when the service is fine. Say what this
+  is and where to look instead.
+*/
+app.get('/', (req, res) => {
+  res.status(200).json({
+    service: 'Blue Log CRM API',
+    status: 'running',
+    health: '/api/health',
+    note: 'All endpoints are served under /api',
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // Health check
 app.get('/api/health', (req, res) => {
   res.status(200).json({
@@ -123,9 +139,15 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// 404 handler
+// 404 handler - name the path, so a typo or a missing /api prefix is obvious
 app.use((req, res) => {
-  res.status(404).json({ message: 'Route not found' });
+  res.status(404).json({
+    success: false,
+    message: `Route not found: ${req.method} ${req.originalUrl}`,
+    hint: req.originalUrl.startsWith('/api')
+      ? 'Check the path against the routes mounted in index.js'
+      : 'API endpoints are served under /api - try /api/health',
+  });
 });
 
 // Global error handler
