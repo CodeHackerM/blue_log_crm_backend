@@ -32,47 +32,44 @@ const updateGeneralSettings = async (req, res) => {
       settings = new Settings({});
     }
 
-    const { logo, favicon, ...otherFields } = req.body;
+    /*
+      Every image field behaves the same way: a data URL means a new upload
+      (and the old Cloudinary asset is deleted so it does not linger), an
+      empty value means the user cleared it, and undefined means the form did
+      not touch it at all. One loop rather than a near-identical block each.
+    */
+    const IMAGE_FIELDS = [
+      { key: 'logo', folder: 'bluelog_crm/logo' },
+      { key: 'favicon', folder: 'bluelog_crm/favicon' },
+      { key: 'signature', folder: 'bluelog_crm/signature' },
+    ];
 
-    // Apply other fields
+    const images = {};
+    const otherFields = { ...req.body };
+    IMAGE_FIELDS.forEach(({ key }) => {
+      images[key] = otherFields[key];
+      delete otherFields[key];
+    });
+
+    // Apply everything that is not an image
     Object.assign(settings, otherFields);
 
-    // Process Logo upload / removal
-    if (logo !== undefined) {
-      if (logo && logo.startsWith('data:image/')) {
-        // New image uploaded -> delete old image if it was on Cloudinary
-        if (settings.logo && settings.logo.includes('cloudinary.com')) {
-          await deleteFromCloudinary(settings.logo);
-        }
-        // Upload new image to Cloudinary
-        const result = await uploadToCloudinary(logo, 'bluelog_crm/logo');
-        settings.logo = result.url;
-      } else if (!logo) {
-        // Logo cleared/removed -> delete old image from Cloudinary
-        if (settings.logo && settings.logo.includes('cloudinary.com')) {
-          await deleteFromCloudinary(settings.logo);
-        }
-        settings.logo = '';
-      }
-    }
+    for (const { key, folder } of IMAGE_FIELDS) {
+      const value = images[key];
+      if (value === undefined) continue;
 
-    // Process Favicon upload / removal
-    if (favicon !== undefined) {
-      if (favicon && favicon.startsWith('data:image/')) {
-        // New image uploaded -> delete old image if it was on Cloudinary
-        if (settings.favicon && settings.favicon.includes('cloudinary.com')) {
-          await deleteFromCloudinary(settings.favicon);
-        }
-        // Upload new image to Cloudinary
-        const result = await uploadToCloudinary(favicon, 'bluelog_crm/favicon');
-        settings.favicon = result.url;
-      } else if (!favicon) {
-        // Favicon cleared/removed -> delete old image from Cloudinary
-        if (settings.favicon && settings.favicon.includes('cloudinary.com')) {
-          await deleteFromCloudinary(settings.favicon);
-        }
-        settings.favicon = '';
+      const previous = settings[key];
+      const isCloudinary = previous && previous.includes('cloudinary.com');
+
+      if (value && value.startsWith('data:image/')) {
+        if (isCloudinary) await deleteFromCloudinary(previous);
+        const result = await uploadToCloudinary(value, folder);
+        settings[key] = result.url;
+      } else if (!value) {
+        if (isCloudinary) await deleteFromCloudinary(previous);
+        settings[key] = '';
       }
+      // an unchanged http(s) url falls through untouched
     }
 
     await settings.save();

@@ -116,6 +116,8 @@ const buildAgreementPdf = async (customer, company, stream) => {
 
   const provider = company || {};
   const logo = await fetchLogo(provider.logo);
+  // the authorised signatory's signature from General Settings, if one is set
+  const providerSignature = await fetchLogo(provider.signature);
 
   /*
     Guard every section against running off the page. The scope summary and the
@@ -141,26 +143,26 @@ const buildAgreementPdf = async (customer, company, stream) => {
     doc.y = y + 10;
   };
 
-  /* ── Header band ── */
-  doc.rect(0, 0, pageWidth, 118).fill(ACCENT);
+  /* ── Header band ──
+     The right-hand block is reserved first and the provider details get what
+     is left, so a long registered address wraps inside its own column rather
+     than running underneath "SERVICE AGREEMENT". The band is then sized to
+     whatever that wrapping produced.
+  */
+  /*
+    Size the right column from the title itself. Guessing a width wrapped
+    "SERVICE AGREEMENT" onto two lines and dropped it straight on top of the
+    agreement number.
+  */
+  const DOC_TITLE = 'SERVICE AGREEMENT';
+  const TITLE_SIZE = 18;
+  doc.font('Helvetica-Bold').fontSize(TITLE_SIZE);
+  const RIGHT_BLOCK = Math.ceil(doc.widthOfString(DOC_TITLE)) + 4;
+  const HEADER_GUTTER = 20;
 
   let headerTextX = PAGE_MARGIN;
-  if (logo) {
-    try {
-      doc.image(logo, PAGE_MARGIN, 30, { fit: [58, 58] });
-      headerTextX = PAGE_MARGIN + 72;
-    } catch (error) {
-      headerTextX = PAGE_MARGIN;
-    }
-  }
-
-  doc
-    .fillColor('#ffffff')
-    .font('Helvetica-Bold')
-    .fontSize(17)
-    .text(provider.registeredName || provider.title || 'Blue Log', headerTextX, 32, {
-      width: contentWidth * 0.55,
-    });
+  if (logo) headerTextX = PAGE_MARGIN + 72;
+  const providerWidth = right - RIGHT_BLOCK - HEADER_GUTTER - headerTextX;
 
   const providerLines = [
     provider.address,
@@ -171,24 +173,56 @@ const buildAgreementPdf = async (customer, company, stream) => {
     .filter((l) => l && String(l).trim() !== '')
     .join('\n');
 
+  // Measure before painting, so the band can never crop the text
+  doc.font('Helvetica').fontSize(8);
+  const detailsHeight = doc.heightOfString(providerLines, {
+    width: providerWidth,
+    lineGap: 1.5,
+  });
+  const bandHeight = Math.max(118, 56 + detailsHeight + 18);
+
+  doc.rect(0, 0, pageWidth, bandHeight).fill(ACCENT);
+
+  if (logo) {
+    try {
+      doc.image(logo, PAGE_MARGIN, 30, { fit: [58, 58] });
+    } catch (error) {
+      headerTextX = PAGE_MARGIN;
+    }
+  }
+
+  doc
+    .fillColor('#ffffff')
+    .font('Helvetica-Bold')
+    .fontSize(17)
+    .text(provider.registeredName || provider.title || 'Blue Log', headerTextX, 32, {
+      width: providerWidth,
+      lineBreak: false,
+      ellipsis: true,
+    });
+
   doc
     .font('Helvetica')
     .fontSize(8)
     .fillColor('#dbe4f7')
-    .text(providerLines, headerTextX, 56, { width: contentWidth * 0.55, lineGap: 1.5 });
+    .text(providerLines, headerTextX, 56, { width: providerWidth, lineGap: 1.5 });
 
   doc
     .font('Helvetica-Bold')
-    .fontSize(20)
+    .fontSize(TITLE_SIZE)
     .fillColor('#ffffff')
-    .text('SERVICE AGREEMENT', PAGE_MARGIN, 38, { width: contentWidth, align: 'right' });
+    .text(DOC_TITLE, right - RIGHT_BLOCK, 38, {
+      width: RIGHT_BLOCK,
+      align: 'right',
+      lineBreak: false,
+    });
 
   doc
     .font('Helvetica')
     .fontSize(9)
     .fillColor('#dbe4f7')
-    .text(customer.agreementNumber || '', PAGE_MARGIN, 66, {
-      width: contentWidth,
+    .text(customer.agreementNumber || '', right - RIGHT_BLOCK, 66, {
+      width: RIGHT_BLOCK,
       align: 'right',
     });
 
@@ -196,12 +230,12 @@ const buildAgreementPdf = async (customer, company, stream) => {
     .font('Helvetica')
     .fontSize(8)
     .fillColor('#dbe4f7')
-    .text(`Signed ${formatDate(customer.agreementSignedAt)}`, PAGE_MARGIN, 82, {
-      width: contentWidth,
+    .text(`Signed ${formatDate(customer.agreementSignedAt)}`, right - RIGHT_BLOCK, 82, {
+      width: RIGHT_BLOCK,
       align: 'right',
     });
 
-  doc.y = 146;
+  doc.y = bandHeight + 28;
 
   /* ── Parties ── */
   sectionTitle('Parties');
@@ -483,6 +517,18 @@ const buildAgreementPdf = async (customer, company, stream) => {
     .fillColor(MUTED)
     .text('FOR ' + (provider.registeredName || provider.title || 'THE PROVIDER').toUpperCase(),
       provX + 12, signTop + 10, { width: boxWidth - 24, characterSpacing: 0.8 });
+
+  if (providerSignature) {
+    try {
+      doc.image(providerSignature, provX + 12, signTop + 24, {
+        fit: [boxWidth - 24, 44],
+        align: 'left',
+      });
+    } catch (error) {
+      /* leave the box blank for a wet signature rather than failing */
+    }
+  }
+
   doc
     .font('Helvetica-Bold')
     .fontSize(10)

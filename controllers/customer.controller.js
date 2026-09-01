@@ -420,6 +420,8 @@ const buildPublicAgreement = (customer, company) => ({
         phone: company.phone || '',
         website: company.website || '',
         logo: company.logo || '',
+        // shown in the provider box once the client has signed
+        signature: company.signature || '',
       }
     : null,
 });

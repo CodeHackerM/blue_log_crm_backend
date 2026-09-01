@@ -55,6 +55,15 @@ const settingsSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    /*
+      The authorised signatory's signature, printed in the provider box on
+      every agreement. Optional - without it the box is left blank for a wet
+      signature, which is what happened before this existed.
+    */
+    signature: {
+      type: String,
+      default: '',
+    },
   },
   {
     timestamps: true,

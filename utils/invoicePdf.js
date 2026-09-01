@@ -102,12 +102,25 @@ const amountInWords = (value) => {
   image must never stop an invoice being issued - on any failure we simply
   draw the wordmark instead.
 */
+/*
+  Uploaded logos are far larger than the 58pt they are drawn at - the current
+  one is 1254x1254, which pdfkit embeds whole. Ask Cloudinary for a delivery
+  size that matches; other hosts are fetched as-is.
+*/
+const thumbnailUrl = (url) => {
+  const CLOUDINARY = /^(https?:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.*)$/i;
+  const match = url.match(CLOUDINARY);
+  if (!match) return url;
+  if (/^[a-z]_[^/]+\//i.test(match[2])) return url;
+  return `${match[1]}w_240,c_limit,q_auto,f_png/${match[2]}`;
+};
+
 const fetchLogo = async (url) => {
   if (!url || !/^https?:\/\//i.test(url)) return null;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(thumbnailUrl(url), { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
     const type = res.headers.get('content-type') || '';
@@ -139,26 +152,21 @@ const buildInvoicePdf = async (payment, company, stream, ledger = {}) => {
   const provider = company || {};
   const logo = await fetchLogo(provider.logo);
 
-  /* ── Header band ── */
-  doc.rect(0, 0, pageWidth, 118).fill(ACCENT);
+  /* ── Header band ──
+     Reserve the right-hand block first; the provider details take what is
+     left, so a long registered address wraps in its own column instead of
+     running under "TAX INVOICE". The band grows to fit the wrapping.
+  */
+  // measured, so the title can never wrap onto the invoice number below it
+  const DOC_TITLE = 'TAX INVOICE';
+  const TITLE_SIZE = 22;
+  doc.font('Helvetica-Bold').fontSize(TITLE_SIZE);
+  const RIGHT_BLOCK = Math.ceil(doc.widthOfString(DOC_TITLE)) + 4;
+  const HEADER_GUTTER = 20;
 
   let headerTextX = PAGE_MARGIN;
-  if (logo) {
-    try {
-      doc.image(logo, PAGE_MARGIN, 30, { fit: [58, 58] });
-      headerTextX = PAGE_MARGIN + 72;
-    } catch (error) {
-      headerTextX = PAGE_MARGIN;
-    }
-  }
-
-  doc
-    .fillColor('#ffffff')
-    .font('Helvetica-Bold')
-    .fontSize(17)
-    .text(provider.registeredName || provider.title || 'Blue Log Pvt Ltd', headerTextX, 32, {
-      width: contentWidth * 0.55,
-    });
+  if (logo) headerTextX = PAGE_MARGIN + 72;
+  const providerWidth = right - RIGHT_BLOCK - HEADER_GUTTER - headerTextX;
 
   const providerLines = [
     provider.address,
@@ -169,26 +177,60 @@ const buildInvoicePdf = async (payment, company, stream, ledger = {}) => {
     .filter((l) => l && String(l).trim() !== '')
     .join('\n');
 
+  doc.font('Helvetica').fontSize(8);
+  const detailsHeight = doc.heightOfString(providerLines, {
+    width: providerWidth,
+    lineGap: 1.5,
+  });
+  const bandHeight = Math.max(118, 56 + detailsHeight + 18);
+
+  doc.rect(0, 0, pageWidth, bandHeight).fill(ACCENT);
+
+  if (logo) {
+    try {
+      doc.image(logo, PAGE_MARGIN, 30, { fit: [58, 58] });
+    } catch (error) {
+      headerTextX = PAGE_MARGIN;
+    }
+  }
+
+  doc
+    .fillColor('#ffffff')
+    .font('Helvetica-Bold')
+    .fontSize(17)
+    .text(provider.registeredName || provider.title || 'Blue Log Pvt Ltd', headerTextX, 32, {
+      width: providerWidth,
+      lineBreak: false,
+      ellipsis: true,
+    });
+
   doc
     .font('Helvetica')
     .fontSize(8)
     .fillColor('#dbe4f7')
-    .text(providerLines, headerTextX, 56, { width: contentWidth * 0.55, lineGap: 1.5 });
+    .text(providerLines, headerTextX, 56, { width: providerWidth, lineGap: 1.5 });
 
   doc
     .font('Helvetica-Bold')
-    .fontSize(22)
+    .fontSize(TITLE_SIZE)
     .fillColor('#ffffff')
-    .text('TAX INVOICE', PAGE_MARGIN, 38, { width: contentWidth, align: 'right' });
+    .text(DOC_TITLE, right - RIGHT_BLOCK, 38, {
+      width: RIGHT_BLOCK,
+      align: 'right',
+      lineBreak: false,
+    });
 
   doc
     .font('Helvetica')
     .fontSize(9)
     .fillColor('#dbe4f7')
-    .text(payment.invoiceNumber || '', PAGE_MARGIN, 68, { width: contentWidth, align: 'right' });
+    .text(payment.invoiceNumber || '', right - RIGHT_BLOCK, 68, {
+      width: RIGHT_BLOCK,
+      align: 'right',
+    });
 
   /* ── Bill to / invoice meta ── */
-  let y = 146;
+  let y = bandHeight + 28;
   const colWidth = (contentWidth - 24) / 2;
 
   doc
