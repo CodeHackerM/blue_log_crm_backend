@@ -3,6 +3,7 @@ const Lead = require('../models/Lead.model');
 const Settings = require('../models/Settings.model');
 const Project = require('../models/Project.model');
 const Coupon = require('../models/Coupon.model');
+const { buildAgreementPdf } = require('../utils/agreementPdf');
 
 const DEFAULT_LINK_VALID_DAYS = 30;
 
@@ -331,6 +332,45 @@ const addPayment = async (req, res) => {
   }
 };
 
+// @desc    Download the signed agreement as a PDF
+// @route   GET /api/customers/:id/agreement
+// @access  Private
+const downloadAgreement = async (req, res) => {
+  try {
+    const customer = await Customer.findOne({ _id: req.params.id, status: { $ne: 2 } });
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer not found' });
+    }
+
+    /*
+      Only a signed agreement is a document. Handing out a PDF of an unsigned
+      draft invites it being filed or forwarded as though it were binding.
+    */
+    if (customer.agreementStatus !== 'Signed') {
+      return res.status(400).json({
+        success: false,
+        message: `This agreement has not been signed yet (currently ${customer.agreementStatus}).`,
+      });
+    }
+
+    const company = await Settings.findOne();
+    const fileName = `${(customer.agreementNumber || 'agreement').replace(/[^\w.-]+/g, '-')}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+
+    await buildAgreementPdf(customer, company, res);
+  } catch (error) {
+    console.error('Error generating agreement PDF:', error);
+    // headers may already be on the wire once the PDF starts streaming
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: 'Failed to generate the agreement PDF' });
+    } else {
+      res.end();
+    }
+  }
+};
+
 /* ─────────────────────────────────────────────────────────────
    PUBLIC endpoints - the customer has no CRM login, so these are
    reachable only with the random agreement token.
@@ -504,6 +544,7 @@ const signPublicAgreement = async (req, res) => {
 };
 
 module.exports = {
+  downloadAgreement,
   getCustomers,
   getCustomer,
   convertLead,

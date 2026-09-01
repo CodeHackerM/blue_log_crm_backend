@@ -5,6 +5,7 @@ const {
   getCustomer,
   convertLead,
   reissueAgreementLink,
+  downloadAgreement,
   addPayment,
 } = require('../controllers/customer.controller');
 const { protect } = require('../middleware/auth.middleware');
@@ -12,6 +13,10 @@ const { protect } = require('../middleware/auth.middleware');
 router.use(protect);
 
 router.get('/', getCustomers);
+
+// Fixed path before /:id, so it is not swallowed by the id route
+router.get('/:id/agreement', downloadAgreement);
+
 router.get('/:id', getCustomer);
 
 router.post('/convert/:leadId', convertLead);
